@@ -25,6 +25,30 @@ The labelled window is **Last 15 minutes** or **Last hour**. A 24 hour flow rank
 
 The default front page at `/` is the **Real-Time NOC Monitor** backed by `GET /api/network/live` (rolling 15-minute window, 1-minute buckets, 15s background refresh): an offline D3 Natural Earth vector world map with cyan arcs for active NetFlow public endpoints (last 5 minutes) and amber arcs for OPNsense firewall-blocked public IPs (last 15 minutes), a live throughput sparkline footer, and a `HOSTS & NODES` panel with `ACTIVE` / `IDLE` status pills, per-host sparklines, and live host/IP search. A collapsible left icon rail links to the historical subpages (`Hosts`, `Host`, `Firewall`, `DNS` accepting `range=1h|24h|7d`, plus `Alerts` and `Settings`). The previous map, destinations, and Ops Home stay at `/legacy`. Flow and DNS totals deduplicate `event_id` on the one-hour window only. The 24 hour and 7 day reads aggregate stored receipts and do not group by `event_id`. Site bytes on a host are that host's NetFlow shared across the domains it queried, because Pi-hole does not store answer addresses.
 
+### Global Traffic Monitor
+
+The map on `/` polls `/api/network/live` every 15 seconds. The server rounds
+the observation window end to a minute, so several polls can return the same
+snapshot. The browser animates that snapshot locally without additional reads.
+
+- Solid cyan arcs show NetFlow endpoints from the last 5 minutes. Dashed amber
+  arcs show firewall blocks from the last 15 minutes. The legend counts distinct
+  public IPs, while **drops** counts blocked events. The map draws up to 36
+  areas per layer. Hover over a line or ring for its details.
+- A trail travels toward the gateway for an inbound observation and away for
+  outbound. If both directions were observed in the same area, they alternate.
+  Amber trails fade early to illustrate a blocked attempt. The directions come
+  from the public source and destination fields in the aggregated records.
+- Brighter trails indicate a newer last observation relative to the window end.
+  Positions are approximate. Paths, speed and repetition are illustrative and
+  cannot be used to infer packet timing, delivery, routing or byte rates. Very
+  short arcs and areas without a usable direction or time stay static.
+- **Pause motion** keeps the map and polling active. **Play motion** restores
+  movement. The browser remembers this choice under `nd-map-motion`. System
+  reduced motion takes precedence. Hidden tabs and unavailable telemetry also
+  stop animation. A failed refresh or snapshot at least 90 seconds old shows
+  **STALE** and keeps the last map still until a fresh response arrives.
+
 ## IoT and streaming DNS destinations
 
 **Destinations** in the left navigation lists Pi-hole names for the hosts in `config/iot-hosts.yaml`. The flat LAN is not a scope. There is no IoT VLAN, so a client is included only when that file lists its `ip` and the `name` / `dns_names` values Pi-hole stores in `client_name`. The page can show one host or every allowlisted host for the last hour, 24 hours, or 7 days.
@@ -112,6 +136,7 @@ npm --prefix frontend ci --ignore-scripts --no-audit --no-fund
 .venv/bin/python -m unittest discover -s tests -p 'test_*.py' -v
 node tests/map_history_unit.cjs
 node tests/console_swr_unit.mjs
+node tests/noc_motion_unit.mjs
 npm --prefix frontend run format:check
 npm --prefix frontend run build
 PRESENTATION_MODE=demo PRESENTATION_AUTH=preview \
@@ -129,6 +154,7 @@ to `http://127.0.0.1:8096`; point it only at a synthetic demo.
 npm install --prefix .browser-qa --no-save --package-lock=false playwright@1.60.0
 node .browser-qa/node_modules/playwright/cli.js install chromium
 export PLAYWRIGHT_MODULE="$PWD/.browser-qa/node_modules/playwright"
+node tests/noc_motion_qa.cjs
 for suite in browser_qa coverage_qa map_initial_qa map_qa map_refresh_qa \
   map_quality_qa map_marker_press_qa map_performance ops_qa; do
   node "tests/$suite.cjs" || exit 1

@@ -13,6 +13,8 @@ Its default [Compose configuration](compose.presentation.yaml) is a loopback-onl
 synthetic demo. AI-02 runs [deploy/compose.live.yaml](deploy/compose.live.yaml)
 (`visibility-console:0.6.1`, authentication required). Tokens stay on the host.
 See [Phase 0 planner prep](docs/phase0-planner-prep.md).
+The [Global Traffic Monitor release](docs/noc-motion-release-2026-12-24.md)
+records the running image, frozen build input, verification and rollback on AI-02.
 The dashboard descriptions below document the retained legacy UI.
 
 ## Retained legacy dashboard

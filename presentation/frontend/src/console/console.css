@@ -237,6 +237,7 @@ main.noc-main {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  min-height: 600px;
   overflow: hidden;
   background:
     radial-gradient(
@@ -1201,6 +1202,7 @@ main.pending .pill {
 }
 .noc-live-pill {
   display: inline-flex;
+  white-space: nowrap;
   align-items: center;
   gap: 8px;
   padding: 5px 12px;
@@ -1219,12 +1221,14 @@ main.pending .pill {
   background: #34d399;
   box-shadow: 0 0 8px #34d399;
 }
-.noc-live-pill.degraded {
+.noc-live-pill.degraded,
+.noc-live-pill.stale {
   color: #fde68a;
   background: rgba(245, 158, 11, 0.14);
   border-color: rgba(251, 191, 36, 0.42);
 }
-.noc-live-pill.degraded i {
+.noc-live-pill.degraded i,
+.noc-live-pill.stale i {
   background: #fbbf24;
   box-shadow: 0 0 8px #fbbf24;
 }
@@ -1266,8 +1270,37 @@ main.pending .pill {
 }
 .noc-map-counts {
   letter-spacing: 0.02em;
-  color: #748aa3;
+  text-wrap: balance;
+  color: #9db1ca;
+  font-size: 13px;
+}
+.noc-motion-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
+  min-width: 118px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  border: 1px solid #2c435b;
+  color: #c5d5e8;
+  background: #142030;
+  cursor: pointer;
+}
+.noc-motion-btn:enabled:hover {
+  border-color: #38bdf8;
+}
+.noc-motion-btn:disabled {
+  color: #9aaec7;
+  cursor: default;
+}
+.noc-map-note {
+  margin-top: 6px;
+  text-align: center;
+  text-wrap: balance;
   font-size: 12px;
+  color: #8ea3bc;
 }
 .noc-map-box {
   flex: 1 1 auto;
@@ -1303,6 +1336,86 @@ main.pending .pill {
 .noc-arc {
   cursor: pointer;
 }
+.noc-arc.block {
+  stroke-dasharray: 5 4;
+  pointer-events: stroke;
+}
+.noc-trails,
+.noc-arc-glow {
+  pointer-events: none;
+}
+.noc-trails {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  transform: translateZ(0);
+}
+@supports not (offset-path: path("M0,0 L10,10")) {
+  .noc-motion-btn,
+  .noc-map-note,
+  .noc-trails {
+    display: none;
+  }
+}
+.noc-trail {
+  --from: 0%;
+  --to: calc(100% - var(--gap));
+  offset-anchor: 0 0;
+  animation: nocTravel linear infinite;
+}
+.noc-trail.inbound {
+  --from: 100%;
+  --to: var(--gap);
+  offset-rotate: reverse;
+}
+.noc-trail.both {
+  animation-name: nocBothWays;
+}
+@keyframes nocTravel {
+  0% {
+    offset-distance: var(--from);
+    opacity: 0;
+  }
+  10%,
+  70% {
+    opacity: var(--peak);
+  }
+  84%,
+  100% {
+    offset-distance: var(--to);
+    opacity: 0;
+  }
+}
+@keyframes nocBothWays {
+  0%,
+  100% {
+    offset-distance: 0%;
+    offset-rotate: auto;
+    opacity: 0;
+  }
+  5%,
+  35%,
+  55%,
+  85% {
+    opacity: var(--peak);
+  }
+  42% {
+    offset-distance: var(--to);
+    offset-rotate: auto;
+    opacity: 0;
+  }
+  50% {
+    offset-distance: 100%;
+    offset-rotate: reverse;
+    opacity: 0;
+  }
+  92% {
+    offset-distance: var(--gap);
+    offset-rotate: reverse;
+    opacity: 0;
+  }
+}
 .noc-pt,
 .noc-home {
   cursor: pointer;
@@ -1322,9 +1435,14 @@ main.pending .pill {
     opacity: 0;
   }
 }
+.noc-map-box.still .noc-trails {
+  display: none;
+}
 @media (prefers-reduced-motion: reduce) {
-  .noc-home-pulse {
-    animation: none;
+  .noc-motion-btn,
+  .noc-map-note,
+  .noc-trails {
+    display: none;
   }
 }
 .noc-legend {
@@ -1339,6 +1457,8 @@ main.pending .pill {
   all: unset;
   cursor: pointer;
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: center;
   align-items: center;
   gap: 7px;
   font-size: 12px;
@@ -1354,6 +1474,10 @@ main.pending .pill {
 }
 .noc-leg-btn:hover {
   background: rgba(255, 255, 255, 0.05);
+}
+.noc-map-well button:focus-visible {
+  outline: 2px solid #38bdf8;
+  outline-offset: 2px;
 }
 .noc-leg-btn i {
   width: 8px;
@@ -1373,7 +1497,8 @@ main.pending .pill {
   box-shadow: 0 0 8px rgba(251, 146, 60, 0.8);
 }
 .noc-leg-btn span {
-  color: #7c90a8;
+  color: #92a9c2;
+  white-space: nowrap;
   letter-spacing: 0.01em;
 }
 .noc-footer {
@@ -1543,7 +1668,7 @@ main.pending .pill {
   min-width: 0;
 }
 .noc-spark {
-  flex: none;
+  min-width: 0;
   display: block;
 }
 .noc-hval {
@@ -1590,6 +1715,24 @@ main.pending .pill {
     height: min(var(--chart-h, 220px), 320px);
   }
 }
+@media (max-width: 990px) {
+  .noc-bar {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  .noc-bar-left {
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .noc-bar-right {
+    flex: 1 0 min(340px, 100%);
+    gap: 6px;
+  }
+  .noc-search {
+    flex: 1;
+    min-width: 0;
+  }
+}
 /* Narrow and phone widths: one column, navigation becomes a top bar. */
 @media (max-width: 720px) {
   #app {
@@ -1625,15 +1768,44 @@ main.pending .pill {
     transform: none;
     pointer-events: auto;
   }
-  .noc-bar {
-    flex-wrap: wrap;
-    gap: 10px;
-  }
   .noc-brand {
-    font-size: 14px;
+    font-size: clamp(11px, 3.1vw, 14px);
   }
-  .noc-search {
-    width: 100%;
+  .noc-clock {
+    font-size: 12px;
+  }
+  .noc-sep {
+    display: none;
+  }
+  .noc-map-panel .noc-phead,
+  .noc-map-well,
+  .noc-footer {
+    padding-inline: 12px;
+  }
+  .noc-map-panel .noc-phead h2 {
+    font-size: clamp(13px, 3.8vw, 15px);
+  }
+  .noc-map-counts {
+    font-size: 12px;
+  }
+  .noc-legend {
+    gap: 8px;
+  }
+  .noc-leg-btn {
+    gap: 4px;
+    padding: 6px 2px;
+    font-size: 11px;
+    letter-spacing: 0.02em;
+  }
+  .noc-leg-btn span {
+    flex-basis: 100%;
+    text-align: center;
+  }
+  .noc-wave-link {
+    min-width: 0;
+  }
+  .noc-wave {
+    max-width: 100%;
   }
   .noc-thead,
   .noc-hrow {

@@ -23,6 +23,12 @@ const WORLD_COLLECTION = {
   type: "FeatureCollection",
   features: WORLD_FEATURES,
 };
+const rendered = new WeakMap();
+const directions = new Map([
+  ["Inbound", "inbound"],
+  ["Outbound", "outbound"],
+  ["Inbound & Outbound", "both"],
+]);
 
 // Map ISO-3166 numeric IDs or alpha-2 codes if present on atlas properties.
 function countryCodeOf(feat) {
@@ -52,20 +58,47 @@ function esc(value) {
 }
 
 function tipAttr(html) {
-  return `data-tip="${html.replace(/"/g, "&quot;")}"`;
+  return `data-tip="${esc(html)}"`;
 }
 
-function arcPath(x0, y0, x1, y1) {
+function arcPath(x0, y0, x1, y1, isFlow) {
   const dx = x1 - x0;
   const dy = y1 - y0;
   const dist = Math.hypot(dx, dy);
   const mx = (x0 + x1) / 2;
   const my = (y0 + y1) / 2;
-  // Lift curves gracefully northward (negative Y) proportionally to span.
-  const lift = Math.min(135, Math.max(24, dist * 0.28));
+  // Give blocks a lower curve so shared endpoints have two visible tracks.
+  const lift = Math.min(isFlow ? 160 : 100, dist * (isFlow ? 0.36 : 0.19));
   const cx = mx - dy * 0.06;
   const cy = my - lift;
   return `M${x0.toFixed(1)},${y0.toFixed(1)} Q${cx.toFixed(1)},${cy.toFixed(1)} ${x1.toFixed(1)},${y1.toFixed(1)}`;
+}
+
+// Motion summarizes the directions observed within an area. A stable phase
+// keeps unrelated tracks staggered across refreshes, reordering and toggles.
+export function routeMotion(loc, isFlow, distance, asOf, clock) {
+  const age = Date.parse(asOf) - Date.parse(loc.last_seen);
+  const windowMs = (isFlow ? 5 : 15) * 60_000;
+  // Inside the gateway halo, keep the endpoint and skip the moving mark.
+  if (!(age >= 0 && age < windowMs && distance >= 24)) return null;
+  const direction = directions.get(loc.direction);
+  if (!direction) return null;
+  // Alternate directions on mixed tracks to keep the gateway legible.
+  const travel = Math.round(
+    Math.max(2100, Math.min(6200, 1300 + distance * 9)),
+  );
+  const period = direction === "both" ? travel * 2 : travel;
+  // Area IDs are stable hex strings. Don't seed from the changing activity ID.
+  const seed = (parseInt(String(loc.id).slice(0, 6), 16) || 0) / 0x1000000;
+  const phase = seed + (isFlow ? 0 : 0.25);
+  return {
+    direction,
+    period,
+    delay: -Math.round((clock + phase * period) % period),
+    // A blocked attempt fades short of the endpoint in either direction.
+    gap: isFlow ? 0 : Math.min(30, (18 / distance) * 100),
+    intensity: 1 - 0.75 * (age / windowMs),
+  };
 }
 
 function locationTip(loc, kindLabel, color, isBlock) {
@@ -100,7 +133,7 @@ function locationTip(loc, kindLabel, color, isBlock) {
  * Render the NOC vector world map into `el`.
  * @param {HTMLElement|null} el
  * @param {object} mapData - `payload.map` from `/api/network/live`
- * @param {{ showFlows?: boolean, showBlocks?: boolean }} opts
+ * @param {{ showFlows?: boolean, showBlocks?: boolean, asOf?: string }} opts
  */
 export function drawNocMap(el, mapData, opts = {}) {
   if (!el || !mapData) return;
@@ -110,16 +143,12 @@ export function drawNocMap(el, mapData, opts = {}) {
   const showFlows = opts.showFlows !== false;
   const showBlocks = opts.showBlocks !== false;
 
-  const dataKey = (list) =>
-    (list || [])
-      .slice(0, 12)
-      .map(
-        (l) =>
-          `${l.id}:${l.count}:${l.hits || 0}:${(l.hosts || []).join(",")}:${(l.ports || []).join(",")}`,
-      )
-      .join("|");
-  const sig = `${width}x${height}:${showFlows ? 1 : 0}:${showBlocks ? 1 : 0}:${(mapData.flows || []).length}:${(mapData.blocks || []).length}:${dataKey(mapData.flows)}:${dataKey(mapData.blocks)}`;
-  if (el.dataset.mapSig === sig && el.querySelector("svg")) return;
+  // Each API response is a new snapshot. Reuse only for redundant resize
+  // notifications, never when just a direction or observation time changed.
+  const sig = `${width}x${height}:${showFlows}:${showBlocks}:${opts.asOf}`;
+  const previous = rendered.get(el);
+  if (previous?.data === mapData && previous.sig === sig) return;
+  const clock = document.timeline?.currentTime ?? performance.now();
 
   const padX = Math.round(width * 0.01);
   const padTop = Math.round(height * 0.03);
@@ -188,7 +217,17 @@ export function drawNocMap(el, mapData, opts = {}) {
   const maxFlow = Math.max(1, ...flows.map((l) => l.count || 1));
   const maxBlock = Math.max(1, ...blocks.map((l) => l.count || 1));
 
-  let defs = `<defs>
+  const defs = `<defs>
+    <linearGradient id="nocTrailCyan">
+      <stop stop-color="#22d3ee" stop-opacity="0"/>
+      <stop offset="0.55" stop-color="#38dbff"/>
+      <stop offset="1" stop-color="#eeffff"/>
+    </linearGradient>
+    <linearGradient id="nocTrailAmber">
+      <stop stop-color="#f97316" stop-opacity="0"/>
+      <stop offset="0.55" stop-color="#ffac43"/>
+      <stop offset="1" stop-color="#fff6cd"/>
+    </linearGradient>
     <filter id="nocGlowCyan" x="-40%" y="-40%" width="180%" height="180%">
       <feGaussianBlur stdDeviation="3.4" result="blur"/>
       <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
@@ -218,27 +257,40 @@ export function drawNocMap(el, mapData, opts = {}) {
     const label = isFlow ? "active flow" : "blocked";
     let arcs = "";
     let dots = "";
+    let trails = "";
     for (const loc of items) {
-      if (loc.latitude == null || loc.longitude == null) continue;
+      if (!Number.isFinite(loc.latitude) || !Number.isFinite(loc.longitude))
+        continue;
       const pt = projection([loc.longitude, loc.latitude]);
       if (!pt) continue;
       const [x, y] = pt;
       const weight = Math.max(0.25, Math.sqrt((loc.count || 1) / maxCount));
-      const d = arcPath(hx, hy, x, y);
-      const sw = (1.1 + weight * 1.6).toFixed(2);
-      const haloR = (6 + weight * 9).toFixed(1);
-      const dotR = (2.1 + weight * 1.9).toFixed(1);
+      const d = arcPath(hx, hy, x, y, isFlow);
+      const sw = (0.8 + weight * 1.2).toFixed(2);
+      const haloR = (5 + weight * 7).toFixed(1);
+      const dotR = (1.9 + weight * 1.7).toFixed(1);
       const tip = tipAttr(locationTip(loc, label, stroke, !isFlow));
       arcs +=
-        `<path class="noc-arc-glow" d="${d}" fill="none" stroke="${glowStroke}" stroke-width="${(Number(sw) * 2.5).toFixed(2)}" opacity="0.24" filter="${filter}"/>` +
-        `<path class="noc-arc" d="${d}" fill="none" stroke="${stroke}" stroke-width="${sw}" opacity="${(0.55 + weight * 0.4).toFixed(2)}" stroke-linecap="round" ${tip}/>`;
+        `<path class="noc-arc-glow" d="${d}" fill="none" stroke="${glowStroke}" stroke-width="${(Number(sw) * 2.5).toFixed(2)}" opacity="0.12" filter="${filter}"/>` +
+        `<path class="noc-arc ${kind}" d="${d}" fill="none" stroke="${stroke}" stroke-width="${sw}" opacity="${(0.37 + weight * 0.35).toFixed(2)}" stroke-linecap="round" ${tip}/>`;
+      const distance = Math.hypot(x - hx, y - hy);
+      const t = routeMotion(loc, isFlow, distance, opts.asOf, clock);
+      if (t) {
+        const length = Math.min(46, distance * 0.17).toFixed(1);
+        const gradient = isFlow ? "nocTrailCyan" : "nocTrailAmber";
+        trails +=
+          `<g class="noc-trail ${kind} ${t.direction}" style="offset-path:path('${d}');--gap:${t.gap.toFixed(2)}%;--peak:${t.intensity.toFixed(2)};animation-duration:${t.period}ms;animation-delay:${t.delay}ms">` +
+          `<ellipse rx="11" ry="8" fill="${nodeGrad}" opacity=".8"/>` +
+          `<path d="M-${length},0 L0,-2.3 L0,2.3 Z" fill="url(#${gradient})"/>` +
+          `<circle r="2.4" fill="#fff"/></g>`;
+      }
       dots +=
         `<g class="noc-pt" ${tip}>` +
-        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${haloR}" fill="${nodeGrad}" opacity="0.72"/>` +
-        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${dotR}" fill="${isFlow ? "#e0faff" : "#fff1d6"}" stroke="${stroke}" stroke-width="1"/>` +
+        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${haloR}" fill="${nodeGrad}" opacity="0.52"/>` +
+        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="${dotR}" fill="#0e1a27" stroke="${stroke}" stroke-width="1.6"/>` +
         `</g>`;
     }
-    return { arcs, dots };
+    return { arcs, dots, trails };
   };
 
   const flowLayer = renderArcs(flows, maxFlow, "flow");
@@ -249,17 +301,22 @@ export function drawNocMap(el, mapData, opts = {}) {
   );
   const homeSvg =
     `<g class="noc-home" ${homeTip}>` +
-    `<circle class="noc-home-pulse" cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="13" fill="none" stroke="#2dd4bf" stroke-width="1.4" opacity="0.55"/>` +
-    `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="10" fill="url(#nocNodeCyan)" opacity="0.9"/>` +
+    `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="11" fill="url(#nocNodeCyan)" stroke="#2dd4bf" opacity="0.9"/>` +
     `<circle cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="3.4" fill="#ffffff" stroke="#2dd4bf" stroke-width="1.4"/>` +
     `</g>`;
 
+  // Keep the animated layer separate so the atlas and blurred arcs can be
+  // composited once. Both SVGs scale and letterbox in the same coordinate space.
+  const view = `viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet"`;
   el.innerHTML =
-    `<svg class="noc-map-svg" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Global traffic and firewall block map">` +
+    `<svg class="noc-map-svg" ${view} role="img" aria-label="Global traffic and firewall block map">` +
     defs +
     `<g class="noc-lands">${landSvg}</g>` +
     `<g class="noc-arcs">${blockLayer.arcs}${flowLayer.arcs}</g>` +
     `<g class="noc-dots">${blockLayer.dots}${flowLayer.dots}${homeSvg}</g>` +
+    `</svg>` +
+    `<svg class="noc-trails" ${view} aria-hidden="true">${blockLayer.trails}${flowLayer.trails}` +
+    `<circle class="noc-home-pulse" cx="${hx.toFixed(1)}" cy="${hy.toFixed(1)}" r="13" fill="none" stroke="#2dd4bf" stroke-width="1.4"/>` +
     `</svg>`;
-  el.dataset.mapSig = sig;
+  rendered.set(el, { data: mapData, sig });
 }

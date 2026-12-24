@@ -15,6 +15,8 @@ import {
 } from "./swr.js";
 
 const P = {
+  pause: '<path d="M8 5v14M16 5v14" stroke-width="3"/>',
+  play: '<path d="m6 4 13 8-13 8Z" fill="currentColor"/>',
   home: '<path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z"/>',
   hosts:
     '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
@@ -242,6 +244,8 @@ const state = {
   railCollapsed: lsGet("nd-rail-collapsed") === "1",
   mapFlows: true,
   mapBlocks: true,
+  mapMotion: lsGet("nd-map-motion") !== "off",
+  liveFailed: false,
   search: "",
   menuOpen: false,
   login: false,
@@ -448,6 +452,7 @@ function show(reason = "nav") {
         return;
       }
       if (body && body.mode) state.mode = body.mode;
+      if (route.kind === "live") state.liveFailed = false;
       lastFetched = Date.now();
       state.view = {
         kind: route.kind,
@@ -639,14 +644,51 @@ function drawCharts() {
     drawChart(document.getElementById(id), options),
   );
 }
+function syncMapMotion() {
+  const el = document.getElementById("noc-map");
+  if (!el || !mapReg) return;
+  // The server rounds as_of to a minute. Allow two more 15s polls before
+  // treating a cached snapshot or a stalled request as stale.
+  const age = Date.now() - Date.parse(mapReg.as_of);
+  const stale = state.liveFailed || !Number.isFinite(age) || age >= 90_000;
+  const unavailable =
+    stale ||
+    mapReg.health?.state === "unavailable" ||
+    !el.querySelector(".noc-trail");
+  el.classList.toggle(
+    "still",
+    !state.mapMotion || unavailable || document.hidden,
+  );
+  const button = document.querySelector("[data-act='toggleMotion']");
+  button.disabled = unavailable;
+  const label = unavailable
+    ? "Motion paused"
+    : state.mapMotion
+      ? "Pause motion"
+      : "Play motion";
+  if (button.textContent !== label)
+    button.innerHTML =
+      ic(
+        state.mapMotion || unavailable ? "pause" : "play",
+        'width="14" height="14"',
+      ) + label;
+  const pill = document.querySelector(".noc-live-pill");
+  pill.classList.toggle("stale", stale);
+  pill.querySelector("span").textContent = stale ? "STALE" : pill.dataset.label;
+  pill.title = stale
+    ? "Showing the last snapshot while waiting for fresh data"
+    : pill.dataset.detail;
+}
 function drawLiveMap() {
   if (!mapReg) return;
   const el = document.getElementById("noc-map");
   if (!el) return;
-  drawNocMap(el, mapReg, {
+  drawNocMap(el, mapReg.map || {}, {
+    asOf: mapReg.as_of,
     showFlows: state.mapFlows,
     showBlocks: state.mapBlocks,
   });
+  syncMapMotion();
 }
 function bindChartResize() {
   if (chartObserver) {
@@ -913,7 +955,7 @@ function nocHostRowsHtml(hosts, query) {
     .join("");
 }
 function livePage(data) {
-  mapReg = data.map || null;
+  mapReg = data;
   const openCount =
     state.alerts && state.alerts.open ? state.alerts.open.length : 0;
   const hState = (data.health && data.health.state) || "healthy";
@@ -977,18 +1019,19 @@ function livePage(data) {
     `<section class="noc-panel noc-map-panel">` +
     `<div class="noc-phead">` +
     `<h2>GLOBAL TRAFFIC MONITOR</h2>` +
-    `<span class="noc-live-pill ${esc(hState)}" title="Rolling 15m traffic · 5m active flows · refreshes every 15s">${liveLabel}<i></i></span>` +
+    `<span class="noc-live-pill ${esc(hState)}" data-label="${liveLabel}" data-detail="Rolling 15m traffic · 5m active flows · refreshes every 15s"><span>${liveLabel}</span><i></i></span>` +
     `</div>` +
     `<div class="noc-map-well">` +
     `<div class="noc-map-sub">` +
-    `<span>ACTIVE FLOWS &amp; FIREWALL BLOCKS</span>` +
-    `<span class="noc-map-counts num">${flowCount == null ? "—" : fInt(flowCount)} active · ${blockEvents == null ? "—" : fInt(blockEvents)} drops</span>` +
+    `<span class="noc-map-counts num">${flowCount == null ? "—" : fInt(flowCount)} active IPs · ${blockEvents == null ? "—" : fInt(blockEvents)} drops</span>` +
+    `<button type="button" class="noc-motion-btn" data-act="toggleMotion" aria-controls="noc-map"></button>` +
     `</div>` +
     `<div class="noc-map-box" id="noc-map"></div>` +
     `<div class="noc-legend">` +
-    `<button type="button" class="noc-leg-btn ${state.mapFlows ? "on" : ""}" data-map-layer="flows" aria-pressed="${state.mapFlows}"><i class="cyan"></i>ACTIVE FLOWS${flowCount != null ? ` <span>(${fInt(flowCount)})</span>` : ""}</button>` +
-    `<button type="button" class="noc-leg-btn ${state.mapBlocks ? "on" : ""}" data-map-layer="blocks" aria-pressed="${state.mapBlocks}"><i class="amber"></i>FIREWALL BLOCKS${blockCount != null ? ` <span>(${fInt(blockCount)})</span>` : ""}</button>` +
+    `<button type="button" class="noc-leg-btn ${state.mapFlows ? "on" : ""}" data-map-layer="flows" aria-pressed="${state.mapFlows}"><i class="cyan"></i>ACTIVE FLOWS <span>5m${flowCount != null ? ` · ${fInt(flowCount)} IPs` : ""}</span></button>` +
+    `<button type="button" class="noc-leg-btn ${state.mapBlocks ? "on" : ""}" data-map-layer="blocks" aria-pressed="${state.mapBlocks}"><i class="amber"></i>FIREWALL BLOCKS <span>15m${blockCount != null ? ` · ${fInt(blockCount)} IPs` : ""}</span></button>` +
     `</div>` +
+    `<div class="noc-map-note">Trails illustrate direction. Recent activity glows brighter.</div>` +
     `</div>` +
     `<div class="noc-footer">` +
     `<div class="noc-foot-meta"><span class="noc-foot-label">LIVE THROUGHPUT</span><span class="noc-foot-sub num">${esc(throughputSummary)}</span></div>` +
@@ -1445,6 +1488,7 @@ function render(opts = {}) {
   if (state.login) {
     disconnectCharts();
     chartReg = [];
+    mapReg = null;
     navReady = false;
     painted = "";
     app.innerHTML = loginHtml();
@@ -1462,20 +1506,20 @@ function render(opts = {}) {
     return;
   }
   const prevCharts = chartReg;
-  const prevMap = mapReg;
   chartReg = [];
   mapReg = null;
   const html = contentFor(route);
   const busy = state.dimmed || state.loading;
   if (html === painted) {
     chartReg = prevCharts;
-    mapReg = prevMap;
+    drawLiveMap();
     main.classList.toggle("pending", !!state.dimmed);
     if (busy) main.setAttribute("aria-busy", "true");
     else main.removeAttribute("aria-busy");
     return;
   }
   const activeEl = document.activeElement;
+  const mapFocus = activeEl?.closest(".noc-map-well button");
   const keepSearch =
     activeEl && activeEl.id === "noc-search"
       ? { start: activeEl.selectionStart, end: activeEl.selectionEnd }
@@ -1497,6 +1541,14 @@ function render(opts = {}) {
         /* ignore unsupported selection types */
       }
     }
+  }
+  if (mapFocus) {
+    const layer = mapFocus.dataset.mapLayer;
+    main
+      .querySelector(
+        layer ? `[data-map-layer="${layer}"]` : "[data-act='toggleMotion']",
+      )
+      ?.focus({ preventScroll: true });
   }
   if (y != null) window.scrollTo(0, y);
   bindChartResize();
@@ -1540,6 +1592,8 @@ function refreshCurrent() {
       let bodyChanged = false;
       let alertsChanged = false;
       for (const result of results) {
+        if (route.kind === "live" && result.url === route.url)
+          state.liveFailed = !!result.err;
         if (result.err) continue;
         if (result.data && result.data.mode) state.mode = result.data.mode;
         if (result.url === "/api/alerts") {
@@ -1561,7 +1615,10 @@ function refreshCurrent() {
         state.error = "";
         state.view = { kind: route.kind, range, id: route.id, body };
         render({ preserveScroll: true });
-      } else if (alertsChanged) syncNav(navKey(route));
+      } else {
+        if (alertsChanged) syncNav(navKey(route));
+        if (route.kind === "live") syncMapMotion();
+      }
     })
     .finally(() => {
       refreshFlight = null;
@@ -1576,6 +1633,12 @@ document.addEventListener("click", (e) => {
     const app = document.getElementById("app");
     if (app) app.classList.toggle("rail-collapsed", state.railCollapsed);
     scheduleChartDraw();
+    return;
+  }
+  if (e.target.closest("[data-act='toggleMotion']")) {
+    state.mapMotion = !state.mapMotion;
+    lsSet("nd-map-motion", state.mapMotion ? "on" : "off");
+    syncMapMotion();
     return;
   }
   const mapLayer = e.target.closest("[data-map-layer]");
@@ -1715,9 +1778,13 @@ setInterval(refreshCurrent, 60000);
 setInterval(() => {
   const clk = document.getElementById("noc-clock");
   if (clk) clk.textContent = clockNow();
-  if (routeOf().kind === "live") refreshCurrent();
+  if (routeOf().kind === "live") {
+    syncMapMotion();
+    refreshCurrent();
+  }
 }, 15000);
 document.addEventListener("visibilitychange", () => {
+  syncMapMotion();
   if (!document.hidden && !state.login && Date.now() - lastFetched >= 15000) {
     refreshCurrent();
   }

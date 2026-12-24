@@ -43,6 +43,7 @@ jobs:
           node tests/chart_fit_unit.mjs
           node tests/map_history_unit.cjs
           node tests/console_swr_unit.mjs
+          node tests/noc_motion_unit.mjs
           npm --prefix frontend run format:check
           npm --prefix frontend run build
 
